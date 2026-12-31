@@ -31,6 +31,7 @@ SKIP_FILES = {
     "go.sum", "Cargo.lock", "composer.lock", "Gemfile.lock", "uv.lock",
     "pqc-report-full.md",
     "bun.lock", "Podfile.lock", "Package.resolved", "pubspec.lock", "mix.lock",
+    "packages.lock.json", "gradle.lockfile",
 }
 MAX_BYTES = 1_000_000
 MAX_LINE_LEN = 2000
