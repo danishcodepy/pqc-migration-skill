@@ -347,5 +347,14 @@ class TestAstPython(unittest.TestCase):
                 self.assertEqual(lines, expected)
 
 
+    def test_detects_pycryptodome_dsa(self):
+        for pkg in ("Crypto", "Cryptodome"):
+            with self.subTest(pkg=pkg):
+                src = "from %s.PublicKey import DSA\nk = DSA.generate(2048)\n" % pkg
+                ok, _, hits, _ = ast_python.analyze_python(src)
+                self.assertTrue(ok)
+                self.assertEqual([(h[0], h[1]) for h in hits], [("dsa-keygen", 1), ("dsa-keygen", 2)])
+
+
 if __name__ == "__main__":
     unittest.main()
