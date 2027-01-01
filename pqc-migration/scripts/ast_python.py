@@ -294,12 +294,13 @@ def _pkcs1v15_rule_for_call(node, aliases):
     rid = _PKCS1V15_METHOD_RULES.get(node.func.attr)
     if not rid:
         return None
+    # Only a direct argument counts: PKCS1v15() nested inside another call
+    # (e.g. encrypt(make(padding.PKCS1v15()))) is not this method's padding.
     for arg in list(node.args) + [kw.value for kw in node.keywords]:
-        for sub in ast.walk(arg):
-            if isinstance(sub, ast.Call):
-                dotted = _resolve_dotted(sub.func)
-                if dotted and _expand_dotted(dotted, aliases) == _PKCS1V15_MODULE + ".PKCS1v15":
-                    return rid
+        if isinstance(arg, ast.Call):
+            dotted = _resolve_dotted(arg.func)
+            if dotted and _expand_dotted(dotted, aliases) == _PKCS1V15_MODULE + ".PKCS1v15":
+                return rid
     return None
 
 
