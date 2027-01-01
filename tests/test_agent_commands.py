@@ -2,8 +2,7 @@ try:
     import tomllib
 except ModuleNotFoundError:
     tomllib = None
-except ModuleNotFoundError:
-    tomllib = None
+import re
 import unittest
 from pathlib import Path
 
@@ -15,6 +14,47 @@ COMMAND_FILES = {
     "tls": {"pqc-tls.md", "pqc-tls.prompt.md", "tls.toml"},
     "expand": {"pqc-expand.md", "pqc-expand.prompt.md", "expand.toml"},
 }
+
+
+def _parse_toml_fallback(text):
+    lines = text.splitlines()
+    data = {}
+    index = 0
+
+    while index < len(lines):
+        line = lines[index].strip()
+        if not line or line.startswith("#"):
+            index += 1
+            continue
+
+        if re.match(r"description\s*=", line):
+            match = re.fullmatch(
+                r'description\s*=\s*"([^"]*)"\s*(?:#.*)?',
+                line,
+            )
+            if match is None:
+                raise ValueError("invalid description")
+            data["description"] = match.group(1)
+        elif re.match(r"prompt\s*=", line):
+            if re.fullmatch(r'prompt\s*=\s*"""\s*(?:#.*)?', line) is None:
+                raise ValueError("invalid prompt block")
+
+            end = index + 1
+            while end < len(lines) and re.fullmatch(
+                r'"""\s*(?:#.*)?',
+                lines[end].strip(),
+            ) is None:
+                end += 1
+            if end == len(lines):
+                raise ValueError("unterminated prompt block")
+
+            data["prompt"] = "\n".join(lines[index + 1 : end])
+            index = end
+        index += 1
+
+    if "description" not in data or "prompt" not in data:
+        raise ValueError("missing description or prompt")
+    return data
 
 
 class TestAgentCommands(unittest.TestCase):
@@ -91,16 +131,33 @@ class TestAgentCommands(unittest.TestCase):
                     self.assertIsInstance(data.get("prompt"), str)
                     self.assertTrue(data["prompt"].strip())
                 else:
-                    # Older Python: sanity-check the simple format these files use.
-                    lines = text.splitlines()
-                    self.assertRegex(
-                        lines[0],
-                        r'^description\s*=\s*"[^"]+"\s*$',
-                        f"{path} has an invalid description line",
-                    )
-                    self.assertEqual(lines[1].strip(), 'prompt = """')
-                    self.assertEqual(lines[-1].strip(), '"""')
-                    self.assertTrue(any(line.strip() for line in lines[2:-1]))
+                    try:
+                        data = _parse_toml_fallback(text)
+                    except ValueError as exc:
+                        self.fail(f"{path} is invalid TOML: {exc}")
+
+                    self.assertIsInstance(data["description"], str)
+                    self.assertTrue(data["description"].strip())
+                    self.assertIsInstance(data["prompt"], str)
+                    self.assertTrue(data["prompt"].strip())
+
+    def test_toml_fallback_ignores_blank_and_comment_lines(self):
+        text = (
+            "\n# Header comment\n"
+            'description = "A command" # Inline comment\n'
+            "\n# Prompt comment\n"
+            'prompt = """\n'
+            "Prompt body.\n"
+            '"""\n'
+            "\n# Trailing comment\n"
+        )
+
+        self.assertEqual(
+            _parse_toml_fallback(text),
+            {"description": "A command", "prompt": "Prompt body."},
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
 
