@@ -24,10 +24,6 @@ CLASSICAL_ONLY_PKGS = {
     "blst", "py_ecc", "ark-bls12-381", "ark-bn254", "gnark-crypto",
 }
 
-PQC_READY_PKGS = {
-    "circl", "cloudflare/circl", "liboqs", "oqs", "pqcrypto",
-    "ml-kem", "ml-dsa", "rustls-post-quantum",
-}
 _PQC_READY_LIBS = {
     "liboqs", "oqs", "pqcrypto", "ml-kem", "ml-dsa", "rustls-post-quantum",
 }
