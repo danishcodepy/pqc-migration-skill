@@ -839,6 +839,107 @@ class TestCBOM(unittest.TestCase):
                 },
             )
 
+    def test_rejects_malformed_purl_characters_in_nuget_gradle_swift(self):
+        bad_values = [
+            "1.0/2",
+            "1.0?q=1",
+            "1.0#frag",
+            "1.0@extra",
+            "1.0\x00",
+            "1.0\x1f",
+            "1.0\x7f",
+        ]
+        bad_identities = [
+            "crypto/pkg",
+            "crypto?x=1",
+            "crypto#frag",
+            "crypto@1",
+            "crypto\x00",
+            "crypto\x1f",
+            "crypto\x7f",
+            ".",
+            "..",
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            # NuGet: reject malformed versions and package names; keep valid semver with - and +.
+            nuget_pkgs = {
+                "BouncyCastle.Cryptography": {"type": "Direct", "resolved": "2.4.0-rc.1+build.42"},
+            }
+            for idx, bad_ver in enumerate(bad_values):
+                nuget_pkgs[f"jose-jwt-{idx}"] = {"type": "Direct", "resolved": bad_ver}
+            for bad_name in ("crypto/evil", "crypto?x", "crypto#f", "crypto@1", "crypto\x00"):
+                nuget_pkgs[bad_name] = {"type": "Direct", "resolved": "1.0.0"}
+            with open(os.path.join(d, "packages.lock.json"), "w", encoding="utf-8") as fh:
+                json.dump({"version": 1, "dependencies": {"net8.0": nuget_pkgs}}, fh)
+
+            # Gradle: reject malformed versions and coordinates; keep valid semver with - and +.
+            gradle_lines = [
+                "org.bouncycastle:bcprov-jdk18on:1.78.1-rc.1+build.2=runtimeClasspath",
+            ]
+            for bad_ver in bad_values:
+                gradle_lines.append(f"com.nimbusds:nimbus-jose-jwt:{bad_ver}=runtimeClasspath")
+            for bad_coord in ("org.crypto/bad:lib", "org.crypto:lib?x", "org.crypto:lib#h", "org.crypto:lib@a", "org.crypto:lib\x7f"):
+                gradle_lines.append(f"{bad_coord}:1.0.0=runtimeClasspath")
+            with open(os.path.join(d, "gradle.lockfile"), "w", encoding="utf-8") as fh:
+                fh.write("\n".join(gradle_lines) + "\n")
+
+            # Swift v2: reject malformed fallback_identity, state.version, and state.revision.
+            v2_pins = [
+                {
+                    "identity": "local-crypto-kit",
+                    "kind": "registry",
+                    "location": "relative/path/only",
+                    "state": {"version": "3.10.0-rc.1+build.9"},
+                },
+            ]
+            for bad_ident in bad_identities:
+                v2_pins.append({
+                    "identity": bad_ident,
+                    "location": "not-a-url",
+                    "state": {"version": "1.0.0"},
+                })
+            for bad_ver in bad_values:
+                v2_pins.append({
+                    "identity": "swift-crypto",
+                    "location": "https://github.com/apple/swift-crypto.git",
+                    "state": {"version": bad_ver},
+                })
+                v2_pins.append({
+                    "identity": "swift-crypto",
+                    "location": "https://github.com/apple/swift-crypto.git",
+                    "state": {"revision": bad_ver},
+                })
+            with open(os.path.join(d, "Package.resolved"), "w", encoding="utf-8") as fh:
+                json.dump({"pins": v2_pins, "version": 2}, fh)
+
+            # Swift v1: reject malformed package fallback identity when repositoryURL is not a URL.
+            os.makedirs(os.path.join(d, "v1"))
+            with open(os.path.join(d, "v1", "Package.resolved"), "w", encoding="utf-8") as fh:
+                json.dump({
+                    "object": {
+                        "pins": [
+                            {
+                                "package": bad_ident,
+                                "repositoryURL": "not-a-url",
+                                "state": {"version": "1.0.0"},
+                            }
+                            for bad_ident in bad_identities
+                        ]
+                    },
+                    "version": 1,
+                }, fh)
+
+            deps = cbom.extract_lockfile_deps(d, {".git"})
+            purls = {x["purl"] for x in deps}
+            self.assertEqual(
+                purls,
+                {
+                    "pkg:nuget/BouncyCastle.Cryptography@2.4.0-rc.1+build.42",
+                    "pkg:maven/org.bouncycastle/bcprov-jdk18on@1.78.1-rc.1+build.2",
+                    "pkg:swift/local-crypto-kit@3.10.0-rc.1+build.9",
+                },
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

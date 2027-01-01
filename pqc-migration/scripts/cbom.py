@@ -91,6 +91,16 @@ _MAVEN_PROP_RX = re.compile(r"\$\{([^}]+)\}")
 _SWIFT_SCHEME_RX = re.compile(r"^(?:https?|ssh|git)://(?:[^/@\s]+@)?([^/?#\s]+)/([^?#\s]+)", re.IGNORECASE)
 _SWIFT_SCP_RX = re.compile(r"^(?:[^/@\s:]+@)?([^/?#\s:]+):([^?#\s]+)$")
 _SAFE_PART_RX = re.compile(r"^[A-Za-z0-9._-]+$")
+_PURL_FORBIDDEN_CHARS = frozenset("/?#@")
+
+
+def _is_safe_purl_component(value):
+    if not isinstance(value, str) or not value:
+        return False
+    return not any(
+        ch.isspace() or ch in _PURL_FORBIDDEN_CHARS or ord(ch) < 32 or ord(ch) == 127
+        for ch in value
+    )
 
 
 def _parse_ver_tuple(ver):
@@ -440,7 +450,11 @@ def _parse_nuget_lock(raw):
         if not isinstance(pkgs, dict):
             continue
         for name, meta in pkgs.items():
-            if not isinstance(name, str) or not name or any(ch.isspace() for ch in name):
+            if (
+                not _is_safe_purl_component(name)
+                or name in (".", "..")
+                or ".." in name
+            ):
                 continue
             if not isinstance(meta, dict):
                 continue
@@ -450,8 +464,8 @@ def _parse_nuget_lock(raw):
             raw_ver = meta.get("resolved")
             if not isinstance(raw_ver, str):
                 continue
-            ver = raw_ver.strip()
-            if not ver or any(ch.isspace() for ch in ver):
+            ver = raw_ver.strip(" ")
+            if not _is_safe_purl_component(ver):
                 continue
             if _is_crypto_pkg(name):
                 out.append((name, ver))
@@ -460,22 +474,20 @@ def _parse_nuget_lock(raw):
 
 def _parse_gradle_lockfile(raw):
     out = []
-    for line in raw.splitlines():
-        s = line.strip()
+    for line in re.split(r"\r?\n|\r", raw):
+        s = line.strip(" ")
         if not s or s.startswith("#"):
             continue
-        left = s.split("=", 1)[0].strip()
+        left = s.split("=", 1)[0].strip(" ")
         if not left or left.lower() == "empty":
             continue
         parts = left.split(":")
         if len(parts) != 3:
             continue
-        gid, aid, ver = (p.strip() for p in parts)
-        if not gid or not aid or not ver:
+        gid, aid, ver = (p.strip(" ") for p in parts)
+        if not all(_is_safe_purl_component(p) for p in (gid, aid, ver)):
             continue
-        if any(any(ch.isspace() for ch in p) for p in (gid, aid, ver)):
-            continue
-        if "/" in gid or "/" in aid or ".." in gid or ".." in aid:
+        if gid in (".", "..") or aid in (".", "..") or ".." in gid or ".." in aid:
             continue
         coord = f"{gid}/{aid}"
         if _is_crypto_pkg(coord):
@@ -510,8 +522,8 @@ def _normalize_swift_location(location, fallback_identity):
             ):
                 return f"{host}/{'/'.join(segments)}"
     if isinstance(fallback_identity, str):
-        ident = fallback_identity.strip()
-        if ident and ".." not in ident and not any(ch.isspace() for ch in ident):
+        ident = fallback_identity.strip(" ")
+        if ident not in (".", "..") and ".." not in ident and _is_safe_purl_component(ident):
             return ident
     return ""
 
@@ -540,11 +552,11 @@ def _parse_swift_package_resolved(raw):
         raw_ver = state.get("version")
         raw_rev = state.get("revision")
         ver = ""
-        if isinstance(raw_ver, str) and raw_ver.strip():
-            ver = raw_ver.strip()
-        elif isinstance(raw_rev, str) and raw_rev.strip():
-            ver = raw_rev.strip()
-        if not ver or any(ch.isspace() for ch in ver):
+        if isinstance(raw_ver, str) and raw_ver.strip(" "):
+            ver = raw_ver.strip(" ")
+        elif isinstance(raw_rev, str) and raw_rev.strip(" "):
+            ver = raw_rev.strip(" ")
+        if not _is_safe_purl_component(ver):
             continue
         if is_v1:
             location = pin.get("repositoryURL")
