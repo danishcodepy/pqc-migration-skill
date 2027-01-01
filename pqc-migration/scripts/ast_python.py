@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Stdlib AST analyzer for Python files: resolves aliases, skips docstrings, collects import->call edges, and tracks per-scope config_source."""
 import ast
+import io
 import re
+import tokenize
 
 _IMPORT_RULES = {
     "Crypto.PublicKey.RSA": ("rsa-keygen", "Crypto.PublicKey.RSA"),
@@ -62,20 +64,31 @@ def _resolve_dotted(node):
     return None
 
 
-def _collect_string_only_lines(tree):
-    string_lines = set()
-    code_lines = set()
+_TRIVIA_TOKENS = frozenset({
+    tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT,
+    tokenize.COMMENT, tokenize.ENDMARKER,
+})
+
+
+def _collect_string_only_lines(tree, source):
+    """Return the lines that hold nothing but docstring or multiline string text."""
+    standalone = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
-            start = getattr(node.value, "lineno", None)
-            end = getattr(node.value, "end_lineno", start)
-            if start is not None and end is not None:
-                for ln in range(start, end + 1):
-                    string_lines.add(ln)
-        elif isinstance(node, ast.stmt) and not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            ln = getattr(node, "lineno", None)
-            if ln is not None:
-                code_lines.add(ln)
+            standalone.add((node.value.lineno, node.value.col_offset))
+
+    string_lines = set()
+    code_lines = set()
+    for tok in tokenize.generate_tokens(io.StringIO(source, newline=None).readline):
+        if tok.type in _TRIVIA_TOKENS or tok.string in ("", ";"):
+            continue
+        (start, col), (end, _) = tok.start, tok.end
+        # Before Python 3.12 an f-string is one STRING token and may hold real code.
+        is_text = tok.type == tokenize.STRING and "f" not in re.match(r"[A-Za-z]*", tok.string).group().lower()
+        if is_text and (start != end or (start, col) in standalone):
+            string_lines.update(range(start, end + 1))
+        else:
+            code_lines.update({start, end})
     return string_lines - code_lines
 
 
@@ -475,8 +488,8 @@ def analyze_python_with_config(source):
         seen_edges = set()
         line_sources = {}
         _walk_scope(list(tree.body), {}, hits, edges, seen_hits, seen_edges, {}, line_sources)
-        string_lines = _collect_string_only_lines(tree)
-    except (SyntaxError, RecursionError, ValueError, MemoryError):
+        string_lines = _collect_string_only_lines(tree, source)
+    except (SyntaxError, RecursionError, ValueError, MemoryError, tokenize.TokenError):
         return False, set(), [], [], {}
 
     hits.sort(key=lambda item: (item[1], item[0]))
