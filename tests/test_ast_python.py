@@ -356,5 +356,15 @@ class TestAstPython(unittest.TestCase):
                 self.assertEqual([(h[0], h[1]) for h in hits], [("dsa-keygen", 1), ("dsa-keygen", 2)])
 
 
+    def test_detects_x448_private_key_loaded_from_bytes(self):
+        src = (
+            "from cryptography.hazmat.primitives.asymmetric.x448 import X448PrivateKey\n"
+            "k = X448PrivateKey.from_private_bytes(data)\n"
+        )
+        ok, _, hits, _ = ast_python.analyze_python(src)
+        self.assertTrue(ok)
+        self.assertEqual([(h[0], h[1]) for h in hits], [("kex-ecdh", 2)])
+
+
 if __name__ == "__main__":
     unittest.main()
