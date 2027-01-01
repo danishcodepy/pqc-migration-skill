@@ -105,7 +105,7 @@ def _record_scope_imports(stmts, aliases, hits, edges, seen_hits, seen_edges):
                     if edge not in seen_edges:
                         seen_edges.add(edge)
                         edges.append(edge)
-        elif isinstance(node, ast.ImportFrom) and node.module:
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
             for alias in node.names:
                 if alias.name == "*":
                     continue
