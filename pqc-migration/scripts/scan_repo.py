@@ -15,6 +15,8 @@ Severity reflects "harvest now, decrypt later" (HNDL) risk:
     INFO   - context (key files, crypto libraries, PQC already present, or downweighted)
 """
 import argparse
+import csv
+import io
 import fnmatch
 import hashlib
 import json
@@ -1858,6 +1860,14 @@ def git_changed_files(root, base_ref):
     return changed, None
 
 
+def _csv_safe_cell(value):
+    if value is None:
+        return ""
+    if isinstance(value, str) and value.startswith(("=", "+", "-", "@", "\t", "\r")):
+        return "'" + value
+    return value
+
+
 def main():
     for stream in (sys.stdout, sys.stderr):
         try:  # Windows consoles default to a legacy codepage
@@ -1868,6 +1878,7 @@ def main():
     ap.add_argument("repo", help="path to repository root")
     output_mode = ap.add_mutually_exclusive_group()
     output_mode.add_argument("--json", action="store_true", help="output JSON instead of markdown")
+    output_mode.add_argument("--csv", action="store_true", help="output findings as CSV instead of markdown")
     output_mode.add_argument("--full", action="store_true", help="show full per-rule file list in markdown")
     output_mode.add_argument("--sarif", action="store_true", help="output SARIF 2.1.0 JSON instead of markdown")
     output_mode.add_argument("--cbom", action="store_true", help="output CycloneDX 1.6 CBOM JSON instead of markdown")
@@ -1891,6 +1902,7 @@ def main():
     ap.add_argument("--write-baseline", help="write current findings to a baseline JSON file")
     ap.add_argument("--diff", dest="diff_base", help="scan only files changed since <git_ref>...HEAD")
     ap.add_argument("--json-out", help="write JSON output to PATH in the same scan pass")
+    ap.add_argument("--csv-out", help="write CSV output to PATH in the same scan pass")
     ap.add_argument("--cbom-out", help="write CycloneDX 1.6 CBOM JSON to PATH in the same scan pass")
     ap.add_argument("--graph-out", help="write dependency graph JSON/Mermaid to PATH in the same scan pass")
     ap.add_argument("--sarif-out", help="write SARIF 2.1.0 JSON to PATH in the same scan pass")
@@ -1992,6 +2004,30 @@ def main():
             payload["skipped_files"] = {k: sorted(v) for k, v in sorted(skipped_files.items())}
         return payload
 
+    def _render_csv(items):
+        columns = [
+            "rule", "category", "severity", "confidence", "path_type",
+            "config_source", "file", "line", "count", "snippet", "note",
+        ]
+        buffer = io.StringIO(newline="")
+        writer = csv.DictWriter(
+            buffer,
+            fieldnames=columns,
+            extrasaction="ignore",
+            lineterminator="\r\n",
+        )
+        writer.writeheader()
+
+        dangerous_prefixes = ("=", "+", "-", "@", "\t", "\r")
+
+        for item in items:
+            row = {}
+            for column in columns:
+                row[column] = _csv_safe_cell(item.get(column, ""))
+            writer.writerow(row)
+
+        return buffer.getvalue()
+
     def _write_out(out_path, content):
         try:
             parent = os.path.dirname(os.path.abspath(out_path))
@@ -2024,6 +2060,9 @@ def main():
     if args.json_out:
         if not _write_out(args.json_out, json.dumps(_build_json_payload(), indent=2)):
             return 2
+    if args.csv_out:
+        if not _write_out(args.csv_out, _render_csv(findings)):
+            return 2
     if args.sarif_out:
         if not _write_out(args.sarif_out, render_sarif(findings)):
             return 2
@@ -2044,9 +2083,10 @@ def main():
     if args.html_out:
         if not _write_out(args.html_out, html_output):
             return 2
-
     if args.json:
         print(json.dumps(_build_json_payload(), indent=2))
+    elif args.csv:
+        print(_render_csv(findings), end="")
     elif args.sarif:
         print(render_sarif(findings))
     elif args.cbom:
@@ -2073,7 +2113,6 @@ def main():
         if any(SEV_ORDER[f["severity"]] <= limit for f in findings):
             return 1
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())
