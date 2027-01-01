@@ -199,7 +199,7 @@ jobs:
             cd "$TMP/openssl-${OPENSSL_VERSION}"
             ./config --prefix="$OPENSSL_PREFIX" --openssldir="$OPENSSL_PREFIX/ssl" shared no-docs > /dev/null
             make -j"$(nproc)" > /dev/null
-            sudo make install_sw > /dev/null
+            sudo make install_sw install_ssldirs > /dev/null
           )
           echo "$OPENSSL_PREFIX/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$OPENSSL_PREFIX/lib64:$OPENSSL_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
