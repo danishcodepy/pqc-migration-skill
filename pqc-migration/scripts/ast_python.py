@@ -33,6 +33,7 @@ _ATTR_CALL_RULES = {
     ("cryptography.hazmat.primitives.asymmetric.ed448.Ed448PrivateKey", "generate"): "ecc-keygen",
     ("cryptography.hazmat.primitives.asymmetric.x25519.X25519PrivateKey", "generate"): "kex-ecdh",
     ("cryptography.hazmat.primitives.asymmetric.x448.X448PrivateKey", "generate"): "kex-ecdh",
+    ("cryptography.hazmat.primitives.asymmetric.x448.X448PrivateKey", "from_private_bytes"): "kex-ecdh",
     ("cryptography.hazmat.primitives.asymmetric.padding", "OAEP"): "rsa-encrypt",
     ("cryptography.hazmat.primitives.asymmetric.padding", "PSS"): "rsa-sign",
     ("Crypto.PublicKey.RSA", "generate"): "rsa-keygen",
