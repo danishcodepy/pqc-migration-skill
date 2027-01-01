@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- **Scanner recall (`scan_repo.py`, `ast_python.py`)**: detect Python `cryptography` `padding.PKCS1v15()` in `encrypt()`/`decrypt()` calls as `rsa-encrypt` (regex + AST, method-aware so `sign()`/`verify()` stay `rsa-sign`), with pos/neg fixtures (#358).
 - **Cross-line Python `config_source` tracking (`ast_python.py`, `scan_repo.py`)**:
   - Add `analyze_python_with_config()` to track per-scope variable origin (`config` | `hardcoded` | `unknown`) across assignments, branches (conflicting branches stay `unknown`), `os.getenv`/`config`/`settings` lookups, and algorithm-parameterized calls (keeping fixed-algorithm keygen calls `hardcoded` and preserving sibling-function isolation and `analyze_python()`'s 4-tuple API).
 - **Offline TLS negotiated-group log summarizer (`summarize_tls_logs.py`, `cli.py`, `pyproject.toml`)**:
