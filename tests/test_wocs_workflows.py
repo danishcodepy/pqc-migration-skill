@@ -61,7 +61,10 @@ class TestIssueLimitHybridWocs(unittest.TestCase):
         self.assertEqual(mod.parse_command("/approve @a--b"), ("approve_invalid", None))
         self.assertEqual(mod.parse_command("/approve @bad_name!"), ("approve_invalid", None))
         self.assertEqual(mod.parse_command("/approve @foo[bot]"), ("approve_invalid", None))
-        self.assertEqual(mod.parse_command("/claim\nextra text"), (None, None))
+        self.assertEqual(mod.parse_command("/claim\nHi, I'd like to work on this using stdlib."), ("claim", None))
+        self.assertEqual(mod.parse_command("/assign\r\nMy planned approach: ..."), ("claim", None))
+        self.assertEqual(mod.parse_command("/claim extra same line"), (None, None))
+        self.assertEqual(mod.parse_command("/approve @alex-dev\nextra line"), (None, None))
         self.assertEqual(mod.parse_command("can I /claim this?"), (None, None))
 
     def test_registry_parse_and_format(self):
@@ -99,6 +102,9 @@ class TestIssueLimitHybridWocs(unittest.TestCase):
         comment_posts = [c[2]["body"] for c in calls if c[0] == "POST" and c[1].endswith("/comments")]
         self.assertEqual(len(comment_posts), 1)
         self.assertIn("/approve @newbie", comment_posts[0])
+        self.assertIn("screenshot of your registration confirmation", comment_posts[0])
+        self.assertIn("blur your email", comment_posts[0])
+        self.assertIn("One-time check only", comment_posts[0])
         self.assertIn("-label%3Awocs+no%3Aassignee", comment_posts[0])
 
     def test_spoofed_pending_marker_ignored_and_bot_marker_deduped(self):
@@ -220,6 +226,41 @@ class TestIssueLimitHybridWocs(unittest.TestCase):
         }
         self.assertEqual(mod.handle_event(closed_event, "issue_comment"), "skip_closed_or_locked")
 
+    def test_edited_comment_triggers_approve_and_claim(self):
+        with open(ISSUE_LIMIT_YML, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn("types: [created, edited]", text)
+
+        mod = _load_workflow_module(ISSUE_LIMIT_YML, "issue_limit_edited")
+        calls = []
+
+        def fake_api(method, path, payload=None):
+            calls.append((method, path, payload))
+            if method == "GET" and path == "/repos/owner/repo/issues/426":
+                return {"number": 426, "state": "open", "locked": False, "assignees": [], "labels": [{"name": "wocs"}]}
+            if "labels=wocs-registry" in path:
+                return [{"number": 429, "state": "closed", "user": _bot_user(), "body": mod.format_registry_body(set())}]
+            if "assignee=karan" in path:
+                return []
+            return {}
+
+        mod.api = fake_api
+        edited_approve = {
+            "action": "edited",
+            "issue": {"number": 426},
+            "comment": {"user": {"login": "sujalmallick", "type": "User"}, "body": "/approve @karan"},
+        }
+        self.assertEqual(mod.handle_event(edited_approve, "issue_comment"), "approved_assigned")
+        self.assertTrue(any(c[0] == "PATCH" and c[1].endswith("/issues/429") and "@karan" in c[2]["body"] for c in calls))
+        self.assertTrue(any(c[0] == "POST" and c[1].endswith("/issues/426/assignees") and c[2]["assignees"] == ["karan"] for c in calls))
+
+        deleted_event = {
+            "action": "deleted",
+            "issue": {"number": 426},
+            "comment": {"user": {"login": "sujalmallick", "type": "User"}, "body": "/approve @karan"},
+        }
+        self.assertEqual(mod.handle_event(deleted_event, "issue_comment"), "noop")
+
 
 class TestWocsPrGuard(unittest.TestCase):
     def test_workflow_never_checks_out_untrusted_pr(self):
@@ -259,6 +300,9 @@ class TestWocsPrGuard(unittest.TestCase):
         body = [c[2]["body"] for c in calls if c[0] == "POST" and c[1].endswith("/415/comments")][0]
         self.assertIn("https://woc.codesocial.tech", body)
         self.assertIn("-label%3Awocs+no%3Aassignee", body)
+        self.assertIn("screenshot of your registration confirmation", body)
+        self.assertIn("blur your email", body)
+        self.assertIn("labels are paused until verified", body)
         self.assertIn("/approve @wakashegepromax", body)
 
     def test_verified_pr_auto_copies_wocs_and_level_label(self):

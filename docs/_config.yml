@@ -1,4 +1,9 @@
 title: pqc-migration-skill
-description: Zero-dependency Python 3.8+ PQC audit & migration CLI and Agent Skill
-theme: jekyll-theme-cayman
+description: Zero-dependency Python 3.8+ PQC audit CLI and Agent Skill
 baseurl: "/pqc-migration-skill"
+url: "https://sujalmallick.me"
+defaults:
+  - scope:
+      path: ""
+    values:
+      layout: "default"
