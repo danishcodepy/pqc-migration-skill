@@ -1,9 +1,11 @@
 """Tests for PyPI packaging metadata and CLI wrapper."""
 
 import io
+import json
 import os
 import re
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 
@@ -17,15 +19,20 @@ from pqc_migration_cli import cli
 
 class TestPackaging(unittest.TestCase):
     def test_versions_match(self):
-        pyproject = open(os.path.join(ROOT, "pyproject.toml"), encoding="utf-8").read()
+        with open(os.path.join(ROOT, "pyproject.toml"), encoding="utf-8") as fh:
+            pyproject = fh.read()
         m_toml = re.search(r'^version\s*=\s*"([^"]+)"', pyproject, re.M)
         self.assertIsNotNone(m_toml, "version missing in pyproject.toml")
 
-        skill_md = open(os.path.join(ROOT, "pqc-migration", "SKILL.md"), encoding="utf-8").read()
+        with open(os.path.join(ROOT, "pqc-migration", "SKILL.md"), encoding="utf-8") as fh:
+            skill_md = fh.read()
         m_skill = re.search(r">\s*Version:\s*`([^`]+)`", skill_md)
         self.assertIsNotNone(m_skill, "version missing in pqc-migration/SKILL.md")
 
-        scan_py = open(os.path.join(ROOT, "pqc-migration", "scripts", "scan_repo.py"), encoding="utf-8").read()
+        with open(
+            os.path.join(ROOT, "pqc-migration", "scripts", "scan_repo.py"), encoding="utf-8"
+        ) as fh:
+            scan_py = fh.read()
         m_scan = re.search(r'^SKILL_VERSION\s*=\s*"([^"]+)"', scan_py, re.M)
         self.assertIsNotNone(m_scan, "SKILL_VERSION missing in scan_repo.py")
 
@@ -80,6 +87,52 @@ class TestPackaging(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("[dry-run]", buf.getvalue())
 
+    def test_cli_tls_logs_json(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            log_path = os.path.join(tmpdir, "tls.log")
+            with open(log_path, "w", encoding="utf-8") as fh:
+                fh.write("X25519MLKEM768\nX25519\n")
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = cli.main(
+                    ["tls-logs", log_path, "--format", "plain", "--json"]
+                )
+
+            self.assertEqual(rc, 0)
+            summary = json.loads(buf.getvalue())
+            self.assertIsInstance(summary, dict)
+            self.assertTrue(summary)
+
+    def test_cli_tls_logs_console_entry_point_json(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            log_path = os.path.join(tmpdir, "tls.log")
+            with open(log_path, "w", encoding="utf-8") as fh:
+                fh.write("X25519MLKEM768\nX25519\n")
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = cli.tls_logs_main(
+                    [log_path, "--format", "plain", "--json"]
+                )
+
+            self.assertEqual(rc, 0)
+            summary = json.loads(buf.getvalue())
+            self.assertIsInstance(summary, dict)
+
+    def test_cli_tls_logs_missing_file(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            log_path = os.path.join(tmpdir, "missing.log")
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                rc = cli.main(
+                    ["tls-logs", log_path, "--format", "plain", "--json"]
+                )
+
+            self.assertNotEqual(rc, 0)
+            self.assertNotIn("Traceback", stderr.getvalue())
 
 if __name__ == "__main__":
     unittest.main()

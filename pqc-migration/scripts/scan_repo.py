@@ -31,6 +31,7 @@ SKIP_FILES = {
     "go.sum", "Cargo.lock", "composer.lock", "Gemfile.lock", "uv.lock",
     "pqc-report-full.md",
     "bun.lock", "Podfile.lock", "Package.resolved", "pubspec.lock", "mix.lock",
+    "packages.lock.json", "gradle.lockfile",
 }
 MAX_BYTES = 1_000_000
 MAX_LINE_LEN = 2000
@@ -95,13 +96,14 @@ RULES = [
 
     # ---- Key generation (RSA / ECC / DSA) ----
     ("rsa-keygen", "key-generation", "MEDIUM",
-     r"(rsa\.generate_private_key|RSA\.generate|rsa\.GenerateKey|pki\.GenerateRSAPrivateKey\s*\(|generateKeyPair(Sync)?\(\s*[\"']rsa|KeyPairGenerator\.getInstance\(\s*[\"']RSA|openssl\s+genrsa|openssl\s+genpkey[^\n]*?-algorithm\s+(?i:RSA)\b|-newkey\s+rsa|rsa:\d{3,4}|ssh-keygen[^\n]*-t\s+rsa|NodeRSA|node-rsa|RSA_generate_key|RSACryptoServiceProvider|RSA\.Create|openssl_pkey_new|OpenSSL::PKey::RSA|RsaPrivateKey::new|RsaKeyPairGenerator)",
+     r"(rsa\.generate_private_key|RSA\.generate|rsa\.GenerateKey|pki\.GenerateRSAPrivateKey\s*\(|generateKeyPair(Sync)?\(\s*[\"']rsa|KeyPairGenerator\.getInstance\(\s*[\"']RSA"
+     r"|openssl\s+genrsa|openssl\s+genpkey[^\n]*?-algorithm\s+(?i:RSA)\b|-newkey\s+rsa|rsa:\d{3,4}|ssh-keygen[^\n]*-t\s+rsa|NodeRSA|node-rsa|RSA_generate_key|RSACryptoServiceProvider|RSA\.Create|openssl_pkey_new|OpenSSL::PKey::RSA|RsaPrivateKey::new|RsaKeyPairGenerator|Rsa::generate\s*\(|openssl::rsa::Rsa::generate)",
      "RSA key generation. NIST (Dec 30, 2026): deprecated after Dec 31, 2028; disallowed after Dec 31, 2032. Plan ML-KEM / ML-DSA migration.", None),
     ("ecc-keygen", "key-generation", "MEDIUM",
      r"(\bCrypto(?:dome)?\.PublicKey\.ECC\b|\bfrom\s+Crypto(?:dome)?\.PublicKey\s+import\s+ECC\b|"
      r"ec\.generate_private_key|ecdsa\.GenerateKey|pki\.GenerateECPrivateKey\s*\(|elliptic\.P(224|256|384|521)|KeyPairGenerator\.getInstance\(\s*[\"'](?:EC|Ed25519|Ed448|EdDSA)|"
      r"\bECGenParameterSpec\b|ed25519\.GenerateKey|Ed25519PrivateKey|generateKeyPair(Sync)?\(\s*[\"'](ec|ed25519)|openssl\s+ecparam|openssl\s+genpkey[^\n]*?-algorithm\s+(?i:EC|ED25519|X25519)\b|OpenSSL::PKey::EC\.(?:generate|new)\s*\(|ECDsa\.Create|"
-     r"(?:p256|p384|k256)::|SigningKey::random|ssh-keygen[^\n]*-t\s+(ecdsa|ed25519)|\bSecKeyCreateRandomKey\b|(?:P256|P384|P521|Curve25519)\.Signing\.PrivateKey\b|\b(?:SECP224R1|SECP256K1|secp224r1|secp256k1)\b)",
+     r"(?:p256|p384|k256)::|SigningKey::random|EcKey::generate\s*\(|openssl::ec::EcKey::generate|ssh-keygen[^\n]*-t\s+(ecdsa|ed25519)|\bSecKeyCreateRandomKey\b|(?:P256|P384|P521|Curve25519)\.Signing\.PrivateKey\b|\b(?:SECP224R1|SECP256K1|secp224r1|secp256k1)\b)",
      "Elliptic-curve key generation. NIST (Dec 30, 2026): curves <384 bits (P-256, P-224, Ed25519, secp256k1) are deprecated NOW and disallowed after Dec 31, 2027; P-384/P-521 remain interim through 2028.", None),
     ("dsa-keygen", "key-generation", "HIGH",
      r"(?:\bdsa\s*\.\s*generate_(?:private_key|parameters)\s*\("
@@ -261,7 +263,8 @@ _RULE_KEYWORDS = {
     "ecc-keygen": ("ecc", "ec.generate_private_key", "ecdsa", "elliptic.p", "keypairgenerator",
                    "ecgenparameterspec", "ed25519", "generatekeypair", "openssl", "pkey::ec",
                    "p256::", "p384::", "k256::", "signingkey::random", "ssh-keygen", "pki.generateecprivatekey",
-                   "seckeycreaterandomkey", "signing.privatekey", "secp224r1", "secp256k1"),
+                   "seckeycreaterandomkey", "signing.privatekey", "secp224r1", "secp256k1",
+                   "eckey::generate", "openssl::ec::eckey"),
     "dsa-keygen": ("dsa", "keypairgenerator", "generatekeypair", "openssl"),
     "dsa-sign": ("ssh-dss", "withdsa", "dsawithsha", "dsa.sign", "dsa.verify", "openssl"),
     "jwt-sig": ("rs256", "rs384", "rs512", "ps256", "ps384", "ps512", "es256", "es384", "es512", "eddsa",
@@ -1249,9 +1252,11 @@ def scan(
             continue
         files_scanned += 1
         pem_certs = cert_inspect.inspect_pem_certificates(text) if "-----BEGIN CERTIFICATE-----" in text else []
-        py_parsed, py_string_lines, py_ast_hits, py_ast_edges = False, set(), [], []
+        py_parsed, py_string_lines, py_ast_hits, py_ast_edges, py_config_sources = False, set(), [], [], {}
         if fn.endswith(".py"):
-            py_parsed, py_string_lines, py_ast_hits, py_ast_edges = ast_python.analyze_python(text)
+            py_parsed, py_string_lines, py_ast_hits, py_ast_edges, py_config_sources = (
+                ast_python.analyze_python_with_config(text)
+            )
         file_has_finding = False
         text_low = text.lower()
         active_rules = [
@@ -1433,6 +1438,15 @@ def scan(
                     file_has_finding = True
                     if hit_snippets is not None:
                         hit_snippets.setdefault((cur_rid, rel_posix), []).append(norm_snip)
+                    def _resolved_cs(rule_id, ln, snip):
+                        if py_parsed and rule_id != "crypto-libs":
+                            ast_cs = py_config_sources.get(ln)
+                            if rule_id in _FIXED_ALG_KEYGEN_RULES and ast_cs == "config":
+                                return classify_config_source(rel, snip, rule_id)
+                            if ast_cs in ("config", "hardcoded"):
+                                return ast_cs
+                        return classify_config_source(rel, snip, rule_id)
+
                     if key not in deduped:
                         rec = {
                             "rule": cur_rid,
@@ -1440,7 +1454,7 @@ def scan(
                             "severity": cur_sev,
                             "confidence": confidence,
                             "path_type": effective_path_type,
-                            "config_source": classify_config_source(rel, snippet, cur_rid),
+                            "config_source": _resolved_cs(cur_rid, lineno, snippet),
                             "file": rel_posix,
                             "line": lineno,
                             "lines": [lineno],
@@ -1460,7 +1474,7 @@ def scan(
                             deduped[key]["confidence"] = confidence
                             deduped[key]["severity"] = cur_sev
                             deduped[key]["path_type"] = effective_path_type
-                            deduped[key]["config_source"] = classify_config_source(rel, snippet, cur_rid)
+                            deduped[key]["config_source"] = _resolved_cs(cur_rid, lineno, snippet)
                             deduped[key]["line"] = lineno
                             deduped[key]["snippet"] = snippet[:140]
                             deduped[key]["note"] = cur_note
@@ -1501,7 +1515,15 @@ def scan(
                         "severity": cur_sev,
                         "confidence": confidence,
                         "path_type": path_type,
-                        "config_source": classify_config_source(rel, snippet, ast_rid),
+                        "config_source": (
+                            py_config_sources[ast_lineno]
+                            if (
+                                ast_rid != "crypto-libs"
+                                and py_config_sources.get(ast_lineno) in ("config", "hardcoded")
+                                and not (ast_rid in _FIXED_ALG_KEYGEN_RULES and py_config_sources[ast_lineno] == "config")
+                            )
+                            else classify_config_source(rel, snippet, ast_rid)
+                        ),
                         "file": rel_posix,
                         "line": ast_lineno,
                         "lines": [ast_lineno],
@@ -1519,7 +1541,11 @@ def scan(
                     if _should_upgrade_finding(deduped[key], confidence, cur_sev):
                         deduped[key]["confidence"] = confidence
                         deduped[key]["severity"] = cur_sev
-                        deduped[key]["config_source"] = classify_config_source(rel, snippet, ast_rid)
+                        deduped[key]["config_source"] = (
+                            py_config_sources[ast_lineno]
+                            if ast_rid != "crypto-libs" and py_config_sources.get(ast_lineno) in ("config", "hardcoded")
+                            else classify_config_source(rel, snippet, ast_rid)
+                        )
                         deduped[key]["line"] = ast_lineno
                         deduped[key]["snippet"] = snippet[:140]
                         deduped[key]["note"] = cur_note
@@ -1845,8 +1871,15 @@ def main():
     output_mode.add_argument("--sarif", action="store_true", help="output SARIF 2.1.0 JSON instead of markdown")
     output_mode.add_argument("--cbom", action="store_true", help="output CycloneDX 1.6 CBOM JSON instead of markdown")
     output_mode.add_argument("--graph", action="store_true", help="output cryptographic dependency graph and risk scores")
+    output_mode.add_argument("--html", action="store_true", help="output standalone offline HTML report instead of markdown")
     ap.add_argument("--graph-format", choices=["json", "mermaid"], default="json",
                     help="format for --graph output (default: json)")
+    ap.add_argument("--graph-bucket", action="append", metavar="BUCKET",
+                    help="keep only graph findings in this bucket: DO NOW, PLAN LATER, KEEP FLEXIBLE, SKIPPED "
+                         "(repeatable or comma-separated)")
+    ap.add_argument("--graph-min-risk", type=int, metavar="0-100",
+                    help="keep only graph findings with at least this risk score "
+                         "(0 keeps every finding, but still drops libraries of files without findings)")
     ap.add_argument("--max-per-rule", type=int, default=None,
                     help="cap hits shown per rule in --full markdown (default: unlimited)")
     ap.add_argument("--exclude", action="append", default=[], help="glob to skip (repeatable)")
@@ -1860,6 +1893,7 @@ def main():
     ap.add_argument("--cbom-out", help="write CycloneDX 1.6 CBOM JSON to PATH in the same scan pass")
     ap.add_argument("--graph-out", help="write dependency graph JSON/Mermaid to PATH in the same scan pass")
     ap.add_argument("--sarif-out", help="write SARIF 2.1.0 JSON to PATH in the same scan pass")
+    ap.add_argument("--html-out", help="write standalone offline HTML report to PATH in the same scan pass")
     args = ap.parse_args()
 
     if args.max_per_rule is not None and args.max_per_rule <= 0:
@@ -1868,6 +1902,21 @@ def main():
         ap.error("--max-per-rule requires --full")
     if args.baseline and args.write_baseline:
         ap.error("--baseline and --write-baseline cannot be used together")
+    scripts_dir = os.path.dirname(os.path.abspath(__file__))
+    graph_buckets = None
+    if args.graph_bucket is not None or args.graph_min_risk is not None:
+        if not (args.graph or args.graph_out):
+            ap.error("--graph-bucket and --graph-min-risk require --graph or --graph-out")
+        if args.graph_min_risk is not None and not 0 <= args.graph_min_risk <= 100:
+            ap.error("--graph-min-risk must be between 0 and 100")
+        if args.graph_bucket is not None:
+            if scripts_dir not in sys.path:
+                sys.path.insert(0, scripts_dir)
+            from graph import parse_buckets
+            try:
+                graph_buckets = parse_buckets(args.graph_bucket)
+            except ValueError as exc:
+                ap.error(f"--graph-bucket: {exc}")
 
     root = os.path.abspath(args.repo)
     if not os.path.isdir(root):
@@ -1901,6 +1950,7 @@ def main():
     hit_snippets = {}
     want_cbom = bool(args.cbom or args.cbom_out)
     want_graph = bool(args.graph or args.graph_out)
+    want_html = bool(args.html or args.html_out)
     want_inventory = want_cbom or want_graph
     collected_lockfiles = [] if want_inventory else None
     python_edges = {} if want_graph else None
@@ -1953,13 +2003,22 @@ def main():
             return False
         return True
 
-    scripts_dir = os.path.dirname(os.path.abspath(__file__))
     lockfile_deps = None
-    if want_inventory:
+    if want_inventory or want_html:
         if scripts_dir not in sys.path:
             sys.path.insert(0, scripts_dir)
+    if want_inventory:
         import cbom
         lockfile_deps = cbom.extract_lockfile_deps(root, SKIP_DIRS, lockfiles=collected_lockfiles)
+    html_output = None
+    if want_html:
+        import html_report
+        html_output = html_report.render_html(
+            findings, n, repo_root=root, skill_version=SKILL_VERSION,
+            pqcignore_hits=pqcignore_hits, is_repo_local=is_repo_local,
+            long_line_skips=long_line_skips, max_line_len=MAX_LINE_LEN,
+            skipped_counts=skipped_counts,
+        )
 
     if args.json_out:
         if not _write_out(args.json_out, json.dumps(_build_json_payload(), indent=2)):
@@ -1972,11 +2031,17 @@ def main():
             return 2
     if args.graph_out:
         import graph
-        g_out = graph.build_graph(findings, root, n, skill_version=SKILL_VERSION, lockfile_deps=lockfile_deps, python_edges=python_edges)
+        g_out = graph.build_graph(
+            findings, root, n, skill_version=SKILL_VERSION, lockfile_deps=lockfile_deps, python_edges=python_edges,
+            buckets=graph_buckets, min_risk=args.graph_min_risk,
+        )
         if not _write_out(
             args.graph_out,
             graph.render_mermaid(g_out) if args.graph_format == "mermaid" else json.dumps(g_out, indent=2),
         ):
+            return 2
+    if args.html_out:
+        if not _write_out(args.html_out, html_output):
             return 2
 
     if args.json:
@@ -1987,11 +2052,16 @@ def main():
         print(json.dumps(cbom.build_cbom(findings, root, n, skill_version=SKILL_VERSION, lockfile_deps=lockfile_deps), indent=2))
     elif args.graph:
         import graph
-        graph_data = graph.build_graph(findings, root, n, skill_version=SKILL_VERSION, lockfile_deps=lockfile_deps, python_edges=python_edges)
+        graph_data = graph.build_graph(
+            findings, root, n, skill_version=SKILL_VERSION, lockfile_deps=lockfile_deps, python_edges=python_edges,
+            buckets=graph_buckets, min_risk=args.graph_min_risk,
+        )
         if args.graph_format == "mermaid":
             print(graph.render_mermaid(graph_data))
         else:
             print(json.dumps(graph_data, indent=2))
+    elif args.html:
+        print(html_output, end="")
     elif args.full:
         print(render_markdown(findings, n, args.max_per_rule, pqcignore_hits, is_repo_local, long_line_skips, skipped_counts))
     else:
