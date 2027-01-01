@@ -15,6 +15,8 @@ Severity reflects "harvest now, decrypt later" (HNDL) risk:
     INFO   - context (key files, crypto libraries, PQC already present, or downweighted)
 """
 import argparse
+import csv
+import io
 import fnmatch
 import hashlib
 import json
@@ -31,6 +33,7 @@ SKIP_FILES = {
     "go.sum", "Cargo.lock", "composer.lock", "Gemfile.lock", "uv.lock",
     "pqc-report-full.md",
     "bun.lock", "Podfile.lock", "Package.resolved", "pubspec.lock", "mix.lock",
+    "packages.lock.json", "gradle.lockfile",
 }
 MAX_BYTES = 1_000_000
 MAX_LINE_LEN = 2000
@@ -95,13 +98,14 @@ RULES = [
 
     # ---- Key generation (RSA / ECC / DSA) ----
     ("rsa-keygen", "key-generation", "MEDIUM",
-     r"(rsa\.generate_private_key|RSA\.generate|rsa\.GenerateKey|pki\.GenerateRSAPrivateKey\s*\(|generateKeyPair(Sync)?\(\s*[\"']rsa|KeyPairGenerator\.getInstance\(\s*[\"']RSA|openssl\s+genrsa|openssl\s+genpkey[^\n]*?-algorithm\s+(?i:RSA)\b|-newkey\s+rsa|rsa:\d{3,4}|ssh-keygen[^\n]*-t\s+rsa|NodeRSA|node-rsa|RSA_generate_key|RSACryptoServiceProvider|RSA\.Create|openssl_pkey_new|OpenSSL::PKey::RSA|RsaPrivateKey::new|RsaKeyPairGenerator)",
+     r"(rsa\.generate_private_key|RSA\.generate|rsa\.GenerateKey|pki\.GenerateRSAPrivateKey\s*\(|generateKeyPair(Sync)?\(\s*[\"']rsa|KeyPairGenerator\.getInstance\(\s*[\"']RSA"
+     r"|openssl\s+genrsa|openssl\s+genpkey[^\n]*?-algorithm\s+(?i:RSA)\b|-newkey\s+rsa|rsa:\d{3,4}|ssh-keygen[^\n]*-t\s+rsa|NodeRSA|node-rsa|RSA_generate_key|RSACryptoServiceProvider|RSA\.Create|openssl_pkey_new|OpenSSL::PKey::RSA|RsaPrivateKey::new|RsaKeyPairGenerator|Rsa::generate\s*\(|openssl::rsa::Rsa::generate|EVP_PKEY_CTX_new_id\s*\(\s*EVP_PKEY_RSA)",
      "RSA key generation. NIST (Dec 30, 2026): deprecated after Dec 31, 2028; disallowed after Dec 31, 2032. Plan ML-KEM / ML-DSA migration.", None),
     ("ecc-keygen", "key-generation", "MEDIUM",
      r"(\bCrypto(?:dome)?\.PublicKey\.ECC\b|\bfrom\s+Crypto(?:dome)?\.PublicKey\s+import\s+ECC\b|"
      r"ec\.generate_private_key|ecdsa\.GenerateKey|pki\.GenerateECPrivateKey\s*\(|elliptic\.P(224|256|384|521)|KeyPairGenerator\.getInstance\(\s*[\"'](?:EC|Ed25519|Ed448|EdDSA)|"
      r"\bECGenParameterSpec\b|ed25519\.GenerateKey|Ed25519PrivateKey|generateKeyPair(Sync)?\(\s*[\"'](ec|ed25519)|openssl\s+ecparam|openssl\s+genpkey[^\n]*?-algorithm\s+(?i:EC|ED25519|X25519)\b|OpenSSL::PKey::EC\.(?:generate|new)\s*\(|ECDsa\.Create|"
-     r"(?:p256|p384|k256)::|SigningKey::random|ssh-keygen[^\n]*-t\s+(ecdsa|ed25519)|\bSecKeyCreateRandomKey\b|(?:P256|P384|P521|Curve25519)\.Signing\.PrivateKey\b|\b(?:SECP224R1|SECP256K1|secp224r1|secp256k1)\b)",
+     r"(?:p256|p384|k256)::|SigningKey::random|EcKey::generate\s*\(|openssl::ec::EcKey::generate|EVP_PKEY_CTX_new_id\s*\(\s*EVP_PKEY_(?:EC|ED25519|ED448|X25519)\b|\bEC_KEY_new_by_curve_name\s*\(|ssh-keygen[^\n]*-t\s+(ecdsa|ed25519)|\bSecKeyCreateRandomKey\b|(?:P256|P384|P521|Curve25519)\.Signing\.PrivateKey\b|\b(?:SECP224R1|SECP256K1|secp224r1|secp256k1)\b)",
      "Elliptic-curve key generation. NIST (Dec 30, 2026): curves <384 bits (P-256, P-224, Ed25519, secp256k1) are deprecated NOW and disallowed after Dec 31, 2027; P-384/P-521 remain interim through 2028.", None),
     ("dsa-keygen", "key-generation", "HIGH",
      r"(?:\bdsa\s*\.\s*generate_(?:private_key|parameters)\s*\("
@@ -261,7 +265,9 @@ _RULE_KEYWORDS = {
     "ecc-keygen": ("ecc", "ec.generate_private_key", "ecdsa", "elliptic.p", "keypairgenerator",
                    "ecgenparameterspec", "ed25519", "generatekeypair", "openssl", "pkey::ec",
                    "p256::", "p384::", "k256::", "signingkey::random", "ssh-keygen", "pki.generateecprivatekey",
-                   "seckeycreaterandomkey", "signing.privatekey", "secp224r1", "secp256k1"),
+                   "seckeycreaterandomkey", "signing.privatekey", "secp224r1", "secp256k1",
+                   "eckey::generate", "openssl::ec::eckey",
+                   "evp_pkey_ctx_new_id", "ec_key_new_by_curve_name"),
     "dsa-keygen": ("dsa", "keypairgenerator", "generatekeypair", "openssl"),
     "dsa-sign": ("ssh-dss", "withdsa", "dsawithsha", "dsa.sign", "dsa.verify", "openssl"),
     "jwt-sig": ("rs256", "rs384", "rs512", "ps256", "ps384", "ps512", "es256", "es384", "es512", "eddsa",
@@ -1854,6 +1860,14 @@ def git_changed_files(root, base_ref):
     return changed, None
 
 
+def _csv_safe_cell(value):
+    if value is None:
+        return ""
+    if isinstance(value, str) and value.startswith(("=", "+", "-", "@", "\t", "\r")):
+        return "'" + value
+    return value
+
+
 def main():
     for stream in (sys.stdout, sys.stderr):
         try:  # Windows consoles default to a legacy codepage
@@ -1864,6 +1878,7 @@ def main():
     ap.add_argument("repo", help="path to repository root")
     output_mode = ap.add_mutually_exclusive_group()
     output_mode.add_argument("--json", action="store_true", help="output JSON instead of markdown")
+    output_mode.add_argument("--csv", action="store_true", help="output findings as CSV instead of markdown")
     output_mode.add_argument("--full", action="store_true", help="show full per-rule file list in markdown")
     output_mode.add_argument("--sarif", action="store_true", help="output SARIF 2.1.0 JSON instead of markdown")
     output_mode.add_argument("--cbom", action="store_true", help="output CycloneDX 1.6 CBOM JSON instead of markdown")
@@ -1871,6 +1886,12 @@ def main():
     output_mode.add_argument("--html", action="store_true", help="output standalone offline HTML report instead of markdown")
     ap.add_argument("--graph-format", choices=["json", "mermaid"], default="json",
                     help="format for --graph output (default: json)")
+    ap.add_argument("--graph-bucket", action="append", metavar="BUCKET",
+                    help="keep only graph findings in this bucket: DO NOW, PLAN LATER, KEEP FLEXIBLE, SKIPPED "
+                         "(repeatable or comma-separated)")
+    ap.add_argument("--graph-min-risk", type=int, metavar="0-100",
+                    help="keep only graph findings with at least this risk score "
+                         "(0 keeps every finding, but still drops libraries of files without findings)")
     ap.add_argument("--max-per-rule", type=int, default=None,
                     help="cap hits shown per rule in --full markdown (default: unlimited)")
     ap.add_argument("--exclude", action="append", default=[], help="glob to skip (repeatable)")
@@ -1881,6 +1902,7 @@ def main():
     ap.add_argument("--write-baseline", help="write current findings to a baseline JSON file")
     ap.add_argument("--diff", dest="diff_base", help="scan only files changed since <git_ref>...HEAD")
     ap.add_argument("--json-out", help="write JSON output to PATH in the same scan pass")
+    ap.add_argument("--csv-out", help="write CSV output to PATH in the same scan pass")
     ap.add_argument("--cbom-out", help="write CycloneDX 1.6 CBOM JSON to PATH in the same scan pass")
     ap.add_argument("--graph-out", help="write dependency graph JSON/Mermaid to PATH in the same scan pass")
     ap.add_argument("--sarif-out", help="write SARIF 2.1.0 JSON to PATH in the same scan pass")
@@ -1893,6 +1915,21 @@ def main():
         ap.error("--max-per-rule requires --full")
     if args.baseline and args.write_baseline:
         ap.error("--baseline and --write-baseline cannot be used together")
+    scripts_dir = os.path.dirname(os.path.abspath(__file__))
+    graph_buckets = None
+    if args.graph_bucket is not None or args.graph_min_risk is not None:
+        if not (args.graph or args.graph_out):
+            ap.error("--graph-bucket and --graph-min-risk require --graph or --graph-out")
+        if args.graph_min_risk is not None and not 0 <= args.graph_min_risk <= 100:
+            ap.error("--graph-min-risk must be between 0 and 100")
+        if args.graph_bucket is not None:
+            if scripts_dir not in sys.path:
+                sys.path.insert(0, scripts_dir)
+            from graph import parse_buckets
+            try:
+                graph_buckets = parse_buckets(args.graph_bucket)
+            except ValueError as exc:
+                ap.error(f"--graph-bucket: {exc}")
 
     root = os.path.abspath(args.repo)
     if not os.path.isdir(root):
@@ -1967,6 +2004,30 @@ def main():
             payload["skipped_files"] = {k: sorted(v) for k, v in sorted(skipped_files.items())}
         return payload
 
+    def _render_csv(items):
+        columns = [
+            "rule", "category", "severity", "confidence", "path_type",
+            "config_source", "file", "line", "count", "snippet", "note",
+        ]
+        buffer = io.StringIO(newline="")
+        writer = csv.DictWriter(
+            buffer,
+            fieldnames=columns,
+            extrasaction="ignore",
+            lineterminator="\r\n",
+        )
+        writer.writeheader()
+
+        dangerous_prefixes = ("=", "+", "-", "@", "\t", "\r")
+
+        for item in items:
+            row = {}
+            for column in columns:
+                row[column] = _csv_safe_cell(item.get(column, ""))
+            writer.writerow(row)
+
+        return buffer.getvalue()
+
     def _write_out(out_path, content):
         try:
             parent = os.path.dirname(os.path.abspath(out_path))
@@ -1979,7 +2040,6 @@ def main():
             return False
         return True
 
-    scripts_dir = os.path.dirname(os.path.abspath(__file__))
     lockfile_deps = None
     if want_inventory or want_html:
         if scripts_dir not in sys.path:
@@ -2000,6 +2060,9 @@ def main():
     if args.json_out:
         if not _write_out(args.json_out, json.dumps(_build_json_payload(), indent=2)):
             return 2
+    if args.csv_out:
+        if not _write_out(args.csv_out, _render_csv(findings)):
+            return 2
     if args.sarif_out:
         if not _write_out(args.sarif_out, render_sarif(findings)):
             return 2
@@ -2008,7 +2071,10 @@ def main():
             return 2
     if args.graph_out:
         import graph
-        g_out = graph.build_graph(findings, root, n, skill_version=SKILL_VERSION, lockfile_deps=lockfile_deps, python_edges=python_edges)
+        g_out = graph.build_graph(
+            findings, root, n, skill_version=SKILL_VERSION, lockfile_deps=lockfile_deps, python_edges=python_edges,
+            buckets=graph_buckets, min_risk=args.graph_min_risk,
+        )
         if not _write_out(
             args.graph_out,
             graph.render_mermaid(g_out) if args.graph_format == "mermaid" else json.dumps(g_out, indent=2),
@@ -2017,16 +2083,20 @@ def main():
     if args.html_out:
         if not _write_out(args.html_out, html_output):
             return 2
-
     if args.json:
         print(json.dumps(_build_json_payload(), indent=2))
+    elif args.csv:
+        print(_render_csv(findings), end="")
     elif args.sarif:
         print(render_sarif(findings))
     elif args.cbom:
         print(json.dumps(cbom.build_cbom(findings, root, n, skill_version=SKILL_VERSION, lockfile_deps=lockfile_deps), indent=2))
     elif args.graph:
         import graph
-        graph_data = graph.build_graph(findings, root, n, skill_version=SKILL_VERSION, lockfile_deps=lockfile_deps, python_edges=python_edges)
+        graph_data = graph.build_graph(
+            findings, root, n, skill_version=SKILL_VERSION, lockfile_deps=lockfile_deps, python_edges=python_edges,
+            buckets=graph_buckets, min_risk=args.graph_min_risk,
+        )
         if args.graph_format == "mermaid":
             print(graph.render_mermaid(graph_data))
         else:
@@ -2043,7 +2113,6 @@ def main():
         if any(SEV_ORDER[f["severity"]] <= limit for f in findings):
             return 1
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())
