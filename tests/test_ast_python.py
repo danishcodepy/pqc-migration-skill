@@ -319,5 +319,17 @@ class TestAstPython(unittest.TestCase):
             self.assertEqual(by_rule.get("jwt-sig"), "config")
 
 
+    def test_relative_imports_are_local_modules(self):
+        src = (
+            "from .ssl import PROTOCOL_TLSv1_2\n"
+            "from ..Crypto.PublicKey import RSA\n"
+            "v = PROTOCOL_TLSv1_2\n"
+        )
+        ok, _, hits, edges = ast_python.analyze_python(src)
+        self.assertTrue(ok)
+        self.assertEqual(hits, [])
+        self.assertEqual(edges, [])
+
+
 if __name__ == "__main__":
     unittest.main()
