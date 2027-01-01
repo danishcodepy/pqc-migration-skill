@@ -318,7 +318,6 @@ class TestAstPython(unittest.TestCase):
             self.assertEqual(by_rule.get("rsa-keygen"), "hardcoded")
             self.assertEqual(by_rule.get("jwt-sig"), "config")
 
-
     def test_relative_imports_are_local_modules(self):
         src = (
             "from .ssl import PROTOCOL_TLSv1_2\n"
@@ -329,7 +328,6 @@ class TestAstPython(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(hits, [])
         self.assertEqual(edges, [])
-
 
     def test_only_pure_string_lines_are_suppressed(self):
         cases = [
@@ -346,7 +344,6 @@ class TestAstPython(unittest.TestCase):
                 self.assertTrue(ok)
                 self.assertEqual(lines, expected)
 
-
     def test_detects_pycryptodome_dsa(self):
         for pkg in ("Crypto", "Cryptodome"):
             with self.subTest(pkg=pkg):
@@ -354,7 +351,6 @@ class TestAstPython(unittest.TestCase):
                 ok, _, hits, _ = ast_python.analyze_python(src)
                 self.assertTrue(ok)
                 self.assertEqual([(h[0], h[1]) for h in hits], [("dsa-keygen", 1), ("dsa-keygen", 2)])
-
 
     def test_detects_x448_private_key_loaded_from_bytes(self):
         src = (
