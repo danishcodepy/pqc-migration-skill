@@ -331,5 +331,21 @@ class TestAstPython(unittest.TestCase):
         self.assertEqual(edges, [])
 
 
+    def test_only_pure_string_lines_are_suppressed(self):
+        cases = [
+            ('def f(alg="RS256"): "doc"\n', set()),
+            ('x = (\n    "RS256"\n); "doc"\n', set()),
+            ('HELP = """\nrsa.generate_private_key(65537, 2048)\n"""\n', {2, 3}),
+            ('def f():\n    """Docstring."""  # note\n    return 1\n', {2}),
+            ('HELP = """\ntext\n""" + ssl.PROTOCOL_TLSv1\n', {2}),
+            ('x = f"""\n{ssl.PROTOCOL_TLSv1}\n"""\n', set()),
+        ]
+        for src, expected in cases:
+            with self.subTest(src=src):
+                ok, lines, _, _ = ast_python.analyze_python(src)
+                self.assertTrue(ok)
+                self.assertEqual(lines, expected)
+
+
 if __name__ == "__main__":
     unittest.main()
