@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- **Benchmark manifest validation (`benchmarks/run_scanner_bench.py`, `#465`)**:
+  - Reject empty embedded URL credentials and malformed ports/authorities; match cached clone commits case-insensitively.
 - **CSV scanner output (`scan_repo.py`, `#447`)**:
   - Add mutually exclusive `--csv` stdout output and combinable `--csv-out PATH` file export with deterministic columns and formula-injection escaping; preserve existing JSON schema and golden snapshots.
 - **Dependency graph filters (`graph.py`, `scan_repo.py`) (`#448`)**:
