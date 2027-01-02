@@ -2,6 +2,8 @@
 
 ## Unreleased
 - **Scanner recall (`scan_repo.py`, `ast_python.py`)**: detect Python `cryptography` `padding.PKCS1v15()` in `encrypt()`/`decrypt()` calls as `rsa-encrypt` (regex + AST, method-aware so `sign()`/`verify()` stay `rsa-sign`), with pos/neg fixtures (#358).
+- **Benchmark manifest validation (`benchmarks/run_scanner_bench.py`, `#465`)**:
+  - Reject empty embedded URL credentials and malformed ports/authorities; match cached clone commits case-insensitively.
 - **CSV scanner output (`scan_repo.py`, `#447`)**:
   - Add mutually exclusive `--csv` stdout output and combinable `--csv-out PATH` file export with deterministic columns and formula-injection escaping; preserve existing JSON schema and golden snapshots.
 - **Dependency graph filters (`graph.py`, `scan_repo.py`) (`#448`)**:
